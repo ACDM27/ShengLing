@@ -31,8 +31,8 @@ import ApplicationServices
     var provider:String {deep ? "DeepSeek":"OpenAI"}
     var needsSpeechKey:Bool {speech==2 || (speech==1 && !deep)}
     var source:String {["键盘","DeepSeek 语音","小米 MiMo"][speech]}
-    init(){
-        if prefs.bool(forKey:"configured"){
+    init(preview:Bool=false){
+        if !preview && prefs.bool(forKey:"configured"){
             deep=prefs.bool(forKey:"deep")
             model=prefs.string(forKey:"model") ?? "deepseek-flash"
             models=[model]

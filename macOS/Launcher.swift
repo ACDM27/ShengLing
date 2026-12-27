@@ -146,6 +146,23 @@ struct Dashboard: View {
             print("PASS: model discovery, point scaling, action limits");return
         }
         let app=NSApplication.shared
+        if CommandLine.arguments.count==3 && CommandLine.arguments[1]=="--preview-ui" {
+            app.setActivationPolicy(.accessory)
+            let controller=Controller(preview:true)
+            controller.settings=true
+            let view=NSHostingView(rootView:Dashboard(c:controller))
+            let win=NSWindow(contentRect:NSRect(x:0,y:0,width:820,height:645),styleMask:[.borderless],backing:.buffered,defer:false)
+            win.contentView=view
+            win.orderFrontRegardless()
+            RunLoop.current.run(until:Date().addingTimeInterval(0.65))
+            view.layoutSubtreeIfNeeded()
+            guard let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds) else { fatalError("No window bitmap") }
+            view.cacheDisplay(in:view.bounds,to:rep)
+            let png=rep.representation(using:.png,properties:[:])!
+            try! png.write(to:URL(fileURLWithPath:CommandLine.arguments[2]))
+            print("PASS: settings window",rep.pixelsWide,rep.pixelsHigh)
+            return
+        }
         let delegate=AppDelegate()
         app.delegate=delegate;app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate){app.run()}

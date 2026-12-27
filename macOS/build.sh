@@ -19,10 +19,12 @@ for arch in arm64 x86_64; do
   xcrun swiftc -swift-version 5 -parse-as-library -target "$arch-apple-macosx14.0" -O -o "$tmp/$arch" *.swift
 done
 lipo -create "$tmp/arm64" "$tmp/x86_64" -output "$bin"
-lipo -verify_arch x86_64 arm64 "$bin"
+lipo "$bin" -verify_arch x86_64 arm64
+lipo -archs "$bin"
 codesign --force --sign - --identifier com.acdm27.shengling.desktop "$bundle"
 codesign --verify --strict --deep --verbose=2 "$bundle"
 "$bin" --self-check
+"$bin" --preview-ui "$out/Setup.png"
 mkdir -p "$tmp/disk"
 cp -R "$bundle" "$tmp/disk/"
 ln -s /Applications "$tmp/disk/Applications"
