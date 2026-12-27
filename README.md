@@ -9,7 +9,7 @@
 | | Windows 版 | macOS 预览版 |
 |---|---|---|
 | 系统 | Windows 10 2004 及以上、Windows 11，x64 | macOS 14 Sonoma 及以上，Apple 芯片和 Intel 通用 |
-| 获取 | [下载 Windows ZIP](https://github.com/ACDM27/ShengLing/releases/download/v0.2.0/ShengLing-Desktop-0.2.0-win-x64.zip) · [使用说明](app/使用说明.txt) | [下载预览构建](https://github.com/ACDM27/ShengLing/actions/runs/52055737068/artifacts/17953164957) · [源码与构建说明](https://github.com/ACDM27/ShengLing/tree/macos/preview/macOS) |
+| 获取 | [下载 Windows v0.3.3 ZIP](https://github.com/ACDM27/ShengLing/releases/download/v0.3.3/ShengLing-Desktop-0.3.3-win-x64.zip) · [更新说明](https://github.com/ACDM27/ShengLing/releases/tag/v0.3.3) · [使用说明](app/使用说明.txt) | [下载预览构建](https://github.com/ACDM27/ShengLing/actions/runs/52055737068/artifacts/17953164957) · [源码与构建说明](https://github.com/ACDM27/ShengLing/tree/macos/preview/macOS) |
 | 连接模型 | DeepSeek API、ChatGPT 订阅、OpenAI API | DeepSeek API、OpenAI API，暂不支持 ChatGPT 订阅登录 |
 | 唤起 | 轻按右 Alt | Control + Option + 空格 |
 | 停止任务 | 连按两次 Esc | Control + Option + Esc |
@@ -50,7 +50,7 @@
 - src/Profile.cs 实现 DPAPI 本地保护、子进程参数和模型发现。密钥不写入命令行或 TOML。
 - src/SpeechService.cs 实现 DeepSeek 语音识别与语音服务选择。
 - src/Voice.cs 实现 MiMo、录音、文字输入、浮窗确认和任务切换。src/Alt.cs 负责右 Alt，src/Controls.cs 负责收音快捷键和异常详情。
-- 从源码构建的 0.3.3 支持轻按并松开右 Alt 开始录音，空格结束并提交。右键托盘可更换收音键或开启「仅手动收音」。录音上限 45 秒。系统标记为软件模拟的右 Alt 会被忽略，键盘映射工具用户可以从托盘启动。
+- Windows 版可轻按并松开右 Alt 开始录音，空格结束并提交。右键托盘可更换收音键或开启「仅手动收音」。录音上限 45 秒。系统标记为软件模拟的右 Alt 会被忽略，键盘映射工具用户可以从托盘启动。
 - 仅手动录音时，12 字以内的短指令预览 1 秒。长句自动延长，Esc 可取消。转写、核对及模型响应是三个独立阶段。可从托盘查看最近一次指令和异常详情。
 - 在 Windows 上运行 `./test.ps1` 编译并执行本地回归测试。测试不会调用语音或桌面模型服务。
 - app/engine 包含上游 Windows x64 二进制、模板、提示词与原始许可证。这里提供增强版前端的完整源码。上游引擎源码见 https://github.com/Lenfaa/sayhand/tree/v0.1.0 ，对应提交 b3b1a5b40f056e06873fd52cc32d33f66c32c4c8。
