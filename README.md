@@ -1,21 +1,48 @@
 # 声令桌面 · ShengLing Desktop
 
-用中文语音或键盘指令操作 Windows 桌面。轻按 **右 Alt**，说出想做的事。可先在演练模式预览操作，再决定是否允许助手控制鼠标和键盘。
+用中文语音或文字操作 **Windows 和 macOS**。你可以先问“这个窗口的搜索框在哪里？”，让助手看图给出建议，再决定是否允许它点击或输入。
 
-[下载 Windows x64 版](https://github.com/ACDM27/ShengLing-Desktop/releases/latest) · [使用说明](app/使用说明.txt) · [上游引擎](https://github.com/Lenfaa/sayhand)
+两个版本都支持 DeepSeek、OpenAI API、DeepSeek 语音转写和小米 MiMo，也都可以只用键盘。使用 DeepSeek 时，一把 API Key 就能同时用于看图和语音转写。
 
-![首次设置向导](docs/setup.png)
+## 选择版本
+
+| | Windows 版 | macOS 预览版 |
+|---|---|---|
+| 系统 | Windows 10 2004 及以上、Windows 11，x64 | macOS 14 Sonoma 及以上，Apple 芯片和 Intel 通用 |
+| 获取 | [下载 Windows ZIP](https://github.com/ACDM27/ShengLing/releases/download/v0.2.0/ShengLing-Desktop-0.2.0-win-x64.zip) · [使用说明](app/使用说明.txt) | [下载预览构建](https://github.com/ACDM27/ShengLing/actions/runs/52055737068/artifacts/17953164957) · [源码与构建说明](https://github.com/ACDM27/ShengLing/tree/macos/preview/macOS) |
+| 连接模型 | DeepSeek API、ChatGPT 订阅、OpenAI API | DeepSeek API、OpenAI API，暂不支持 ChatGPT 订阅登录 |
+| 唤起 | 轻按右 Alt | Control + Option + 空格 |
+| 停止任务 | 连按两次 Esc | Control + Option + Esc |
+| 实际操作 | 发送、删除等敏感操作前请求确认 | 仅操作主屏幕，每次鼠标或键盘操作前都要确认 |
+
+**Mac 下载说明**　预览包托管在 [GitHub Actions](https://github.com/ACDM27/ShengLing/actions/runs/52055737068)，需登录 GitHub 下载。该构建保留至 2027 年 1 月 3 日 04:18 UTC，过期后可从预览分支自行构建。Releases 目前仅提供 Windows 版。
 
 ## 快速开始
 
-1. 从 Releases 下载 Windows 压缩包，完整解压并保留 engine 文件夹，双击 **声令桌面.exe**。
-2. 选择 DeepSeek、ChatGPT 订阅或 OpenAI API。使用 DeepSeek 时，粘贴自己的 API Key 即可同步支持截图的模型。
-3. 选择 DeepSeek 语音、小米 MiMo 或键盘。使用 DeepSeek 模型时可复用同一把密钥进行语音转写。
-4. 先试试“指出任务栏在哪里”。需要实际操作时，右键系统托盘图标，进入「账号与设置」切换模式。
+### Windows
 
-**连按两次 Esc 可停止任务。** 发送消息、付款等操作请仔细核对确认框。演练和实际操作都会将截图和指令发给所选模型服务，语音会发送到所选转写服务，可能产生费用。请先关闭敏感窗口。
+1. 完整解压 ZIP，保留 engine 文件夹，双击 **声令桌面.exe**。
+2. 在向导中连接模型，选择语音或键盘输入，再选「先演练」。
+3. 轻按右 Alt，试试“指出任务栏在哪里”。需要实际操作时，右键托盘图标，进入「账号与设置」切换模式。
+
+![Windows 首次设置向导](docs/setup.png)
+
+### macOS
+
+1. 解压下载的构建包，打开其中的 DMG，将 **声令桌面** 拖入「应用程序」。预览版使用临时签名，未经 Apple 开发者签名和公证，首次打开可能受到系统限制。
+2. 填写 API Key，点「验证并同步模型」，选择支持图片的模型和输入方式。先保留默认演练模式。
+3. 在「系统设置 → 隐私与安全性」允许屏幕录制。语音输入需要麦克风权限，实际操作还需要辅助功能权限。
+4. 把目标窗口放在主屏幕，按 Control + Option + 空格，或通过菜单栏的波形图标唤起助手。
+
+![macOS 模型与输入设置](docs/macos-setup.png)
+
+## 使用前请注意
+
+演练和实际操作都会把指令和截图发送给所选模型服务。使用语音时，录音也会发送给所选转写服务，可能产生 API 费用。请先关闭敏感窗口，发送消息或付款前仔细核对对象和内容。
 
 ## 开发与构建
+
+### Windows · main 分支
 
 在 Windows x64 克隆本仓库，双击 build.cmd，用本机 .NET Framework 4.8 编译器生成 app/声令桌面.exe。分发时压缩整个 app 文件夹。运行前请先退出已经打开的同名程序。
 
@@ -26,10 +53,14 @@
 - app/engine 包含上游 Windows x64 二进制、模板、提示词与原始许可证。这里提供增强版前端的完整源码。上游引擎源码见 https://github.com/Lenfaa/sayhand/tree/v0.1.0 ，对应提交 b3b1a5b40f056e06873fd52cc32d33f66c32c4c8。
 - 引擎参数由模板生成。如需定制系统提示词请编辑 app/engine/prompts 中的模板，用户本地副本会在启动时刷新。
 
-手工验收建议：首次打开、无效密钥、已有订阅同步、仅键盘演练、试音取消、实际操作确认、双 Esc 停止、退出后重开。API 实测需自行提供对应服务的可用凭据。不要提交 profile.bin、.env、聊天记录、录音或个人凭据。
+### macOS · macos/preview 分支
 
+Mac 版是独立的 Swift 客户端。切换到 [macos/preview](https://github.com/ACDM27/ShengLing/tree/macos/preview) 分支，在装有 Xcode 的 Mac 上从仓库根目录运行 `bash macOS/build.sh`，即可在 `macOS/dist` 中获取通用 DMG、ZIP 和 SHA-256 校验文件。
 
+[构建检查](https://github.com/ACDM27/ShengLing/actions/runs/52055737068)已覆盖双架构编译、设置界面渲染、坐标换算和磁盘映像校验。麦克风授权及跨应用操作仍需在真实 Mac 上验证。
+
+请勿提交 API Key、profile.bin、.env、聊天记录或录音。
 
 ## 第三方许可
 
-本项目使用 Lenfaa 的 Sayhand v0.1.0 引擎。参见 [引擎 MIT 许可](app/engine/LICENSE) 和 [第三方许可](app/engine/THIRD-PARTY-LICENSES.txt)。
+Windows 版使用 Lenfaa 的 Sayhand v0.1.0 引擎。参见 [引擎 MIT 许可](app/engine/LICENSE) 和 [第三方许可](app/engine/THIRD-PARTY-LICENSES.txt)。
