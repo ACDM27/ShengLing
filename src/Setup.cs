@@ -124,7 +124,7 @@ class Setup:Form {
  }
  void InputPage(){
   other=null;
-  L(main,"轻按右 Alt 调出输入。语音模式会在你停顿后自动转写。",0,55,600,40,16,muted);
+  L(main,"轻按右 Alt 调出输入。说完按收音键提交，右键托盘可设置。",0,55,600,40,16,muted);
   string[] modes={"键盘输入","DeepSeek 语音","小米 MiMo"};
   for(int j=0;j<3;j++){int n=j;B(main,modes[n],n*198,118,185,47,n==speech,()=>{if(n==speech)return;Remember();extra="";speech=n;Draw();});}
   bool reuse=speech==1&&provider==0;
@@ -146,7 +146,7 @@ class Setup:Form {
    Notice("下一步将检查默认麦克风。若设备不可用，可选键盘输入。");
   }
  }
- Profile Draft(){return new Profile{Deep=provider==0,Api=provider!=1,ApiKey=provider==1?"":keys[provider],Model=ids[provider],Speech=speech,SpeechKey=speech==0||speech==1&&provider==0?"":extra,Execute=live};}
+ Profile Draft(){return new Profile{Manual=Profile.Current.Manual,FinishKey=Profile.Current.FinishKey,Deep=provider==0,Api=provider!=1,ApiKey=provider==1?"":keys[provider],Model=ids[provider],Speech=speech,SpeechKey=speech==0||speech==1&&provider==0?"":extra,Execute=live};}
  bool Enough(){Remember();if(speech!=0&&!(speech==1&&provider==0)&&extra.Length<8){Notice("请填写语音服务密钥，或选择键盘输入。",true);return false;}return true;}
  CancellationTokenSource recording;
  async void TryVoice(){
@@ -182,6 +182,3 @@ class Setup:Form {
   if(!IsDisposed){page++;Draw();}
  }
 }
-
-
-
