@@ -36,7 +36,7 @@ struct Dashboard: View {
                     }
                 }
             }.padding(28).frame(maxWidth:.infinity,maxHeight:.infinity)
-        }.frame(width:820,height:645)
+        }.frame(width:820,height:645).background(Color(nsColor:.windowBackgroundColor))
     }
     @ViewBuilder var config:some View{
         Text("连接模型").font(.title.bold())
