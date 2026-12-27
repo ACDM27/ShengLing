@@ -13,7 +13,7 @@ class SpeechService {
   ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
   var r=(HttpWebRequest)WebRequest.Create("https://api.deepseek.com/v1/tools/asr");
   var boundary="Sayhand"+Guid.NewGuid().ToString("N");
-  r.AllowAutoRedirect=false;r.Method="POST";r.Timeout=25000;r.ReadWriteTimeout=25000;
+  r.ServicePoint.Expect100Continue=false;r.AllowAutoRedirect=false;r.Method="POST";r.Timeout=25000;r.ReadWriteTimeout=25000;
   r.ContentType="multipart/form-data; boundary="+boundary;
   r.Headers["Authorization"]="Bearer "+(p.Deep?p.ApiKey:p.SpeechKey);
   byte[] start=Encoding.ASCII.GetBytes("--"+boundary+"\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n");
@@ -29,4 +29,3 @@ class SpeechService {
   }
  }
 }
-

@@ -12,7 +12,7 @@ using System.Collections.Generic;
 public class Profile {
  public bool Api=true,Deep=true,Execute;
  public string Model="deepseek-flash",ApiKey="",SpeechKey="";
- public int Speech=1;
+ public int Speech=1, FinishKey=32; public bool Manual;
  public string Provider{get{return Deep?"DeepSeek":Api?"OpenAI API":"ChatGPT";}}
  public string Input{get{return Speech==1?"DeepSeek ASR":Speech==2?"小米 MiMo":"键盘输入";}}
  public static Profile Current=new Profile();
@@ -96,4 +96,3 @@ public class Profile {
   return "检测未通过，请检查配置和网络后重试。";
  }
 }
-

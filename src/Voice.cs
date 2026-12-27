@@ -15,7 +15,7 @@ class Mimo {
  static Map Parse(string raw){return new JavaScriptSerializer().Deserialize<Map>(raw);}
  public static string Text(byte[] wav,CancellationToken cancel,string key){
   ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;var req=(HttpWebRequest)WebRequest.Create("https://api.xiaomimimo.com/v1/chat/completions");
-  req.AllowAutoRedirect=false;req.Method="POST";req.ContentType="application/json";req.Timeout=20000;req.ReadWriteTimeout=20000;
+  req.ServicePoint.Expect100Continue=false;req.AllowAutoRedirect=false;req.Method="POST";req.ContentType="application/json";req.Timeout=20000;req.ReadWriteTimeout=20000;
   req.Headers["Authorization"]="Bearer "+key;
   byte[] data=Encoding.UTF8.GetBytes("{\"model\":\"mimo-v2.5-asr\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_audio\",\"input_audio\":{\"format\":\"wav\",\"data\":\"data:audio/wav;base64,"+Convert.ToBase64String(wav)+"\"}}]}]}");
   using(cancel.Register(req.Abort)){
@@ -30,6 +30,26 @@ class Mimo {
 }
 
 
+class Endpoint {
+ readonly double[] samples=new double[30];
+ int count, voiced, quiet;
+ double peak;
+ public bool Speech {get{return voiced>=5;}}
+ public bool Push(double level){
+  samples[count++%samples.Length]=level;
+  int n=Math.Min(count,samples.Length);
+  var sorted=(double[])samples.Clone();Array.Sort(sorted,0,n);
+  double noise=sorted[n/5];
+  peak=Math.Max(level,peak*.985);
+  bool strong=level>Math.Max(135,Math.Min(650,noise*1.9));
+  if(strong && (level>noise*1.55 || peak>noise*1.75))voiced++;
+  bool steady=n==30 && sorted[26]<noise*1.22+12;
+  bool low=level<Math.Max(135,Math.Max(peak*.23,noise*1.55));
+  if(low && (level<135 || level<peak*.42 || steady || level<noise*1.35 && peak>noise*1.7))quiet++;else quiet=0;
+  return Speech && quiet>=25;
+ }
+}
+class FinishSignal {public volatile bool Done; public bool Manual;}
 class Mic {
  [StructLayout(LayoutKind.Sequential,Pack=2)] struct Format{public ushort tag,ch;public uint rate,bytes;public ushort align,bits,extra;}
  [StructLayout(LayoutKind.Sequential)] struct Header{public IntPtr data;public int size,used;public IntPtr user;public int flags,loops;public IntPtr next,reserved;}
@@ -41,7 +61,7 @@ class Mic {
  [DllImport("winmm.dll")]static extern int waveInReset(IntPtr h);
  [DllImport("winmm.dll")]static extern int waveInClose(IntPtr h);
  static void Check(int n){if(n!=0)throw new InvalidOperationException("麦克风不可用 · "+n);}
- public static byte[] Capture(CancellationToken ct,Action<int> meter,bool probe){
+ public static byte[] Capture(CancellationToken ct,Action<int> meter,bool probe,FinishSignal finish=null){
   Format f=new Format{tag=1,ch=1,rate=16000,bytes=32000,align=2,bits=16};IntPtr h;
   Check(waveInOpen(out h,-1,ref f,IntPtr.Zero,IntPtr.Zero,0));
   int n=Marshal.SizeOf(typeof(Header));var p=new IntPtr[12];var buf=new IntPtr[12];
@@ -54,22 +74,23 @@ class Mic {
    if(probe)return null;
    ct.ThrowIfCancellationRequested();Check(waveInStart(h));
    var m=new MemoryStream();var w=new BinaryWriter(m);m.Position=44;
-   var b=new byte[1600];int voiced=0,silent=0;double floor=100;
+   var b=new byte[1600];var detector=new Endpoint();
    var watch=Stopwatch.StartNew();
    for(int j=0;j<900;j++){
     int i=j%p.Length;
-    while((Marshal.ReadInt32(p[i],IntPtr.Size*2+8)&1)==0){ct.ThrowIfCancellationRequested();if(watch.ElapsedMilliseconds>48000)throw new InvalidOperationException("录音超时，已取消");Thread.Sleep(8);}
+    while((Marshal.ReadInt32(p[i],IntPtr.Size*2+8)&1)==0){ct.ThrowIfCancellationRequested();if(finish!=null&&finish.Done&&watch.ElapsedMilliseconds>j*50+500)throw new InvalidOperationException("麦克风未返回音频，请检查输入设备");if(watch.ElapsedMilliseconds>48000)throw new InvalidOperationException("录音超时，已取消");Thread.Sleep(8);}
     ct.ThrowIfCancellationRequested();int size=Marshal.ReadInt32(p[i],IntPtr.Size+4);
     Marshal.Copy(buf[i],b,0,size);Check(waveInAddBuffer(h,p[i],n));m.Write(b,0,size);
     double power=0;for(int k=0;k<size-1;k+=2){double v=BitConverter.ToInt16(b,k);power+=v*v;}
     double rms=Math.Sqrt(power/Math.Max(1,size/2));
-    if(j<5)floor=Math.Min(260,Math.Min(floor*1.35,rms+15));
-    if(rms>Math.Max(135,floor*2.6)){voiced++;silent=0;}else silent++;
+    bool ended=detector.Push(rms);
     if(j%3==0)meter((int)rms);
-    if(voiced>=5&&silent>=25){
+    bool forced=finish!=null&&finish.Done;
+    if(forced || (ended && (finish==null||!finish.Manual))){
+     if(m.Length<44+6400)throw new InvalidOperationException("录音不足 0.2 秒，请重新说出指令");
      int len=(int)m.Length-44;m.Position=0;w.Write(0x46464952);w.Write(len+36);w.Write(0x45564157);w.Write(0x20746d66);w.Write(16);w.Write(65537);w.Write(16000);w.Write(32000);w.Write((short)2);w.Write((short)16);w.Write(0x61746164);w.Write(len);return m.ToArray();
     }
-    if(voiced<5&&j>160)throw new InvalidOperationException("没有听到指令，已取消");
+    if(!detector.Speech&&j>160&&(finish==null||!finish.Manual))throw new InvalidOperationException("没有听到指令，已取消");
    }
    throw new InvalidOperationException("录音达到 45 秒，已取消");
   }finally{
@@ -77,7 +98,7 @@ class Mic {
   }
  }
 }
-class Voice:Form{
+partial class Voice:Form{
  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr h,uint flag);
@@ -89,16 +110,31 @@ class Voice:Form{
  Stopwatch clock=Stopwatch.StartNew();
  CancellationTokenSource token;
  EventWaitHandle show=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\SayhandPortableShow");
- long hide,down,last=-1000;
+ long hide,last=-1000;
  bool pressed,combo,closing,ready,failed;
  int phase; static void Status(string s){}
  void Panel(string a,string b,int ms){
-  Status(a);title.Text=a;body.Text=b;hide=ms==0?0:clock.ElapsedMilliseconds+ms;
-  if(!Visible){var r=Screen.FromPoint(Cursor.Position).WorkingArea;Location=new Point(r.Left+(r.Width-Width)/2,r.Top+24);Show();}
+  Status(a);title.Text=a;hide=ms==0?0:clock.ElapsedMilliseconds+ms;
+  var r=Screen.FromPoint(Cursor.Position).WorkingArea;
+  int width=Math.Min(r.Width-24,b.Length>75?910:670);
+  body.Text=Wrap(b,body.Font,width-40);
+  int h=Measure(body.Text,body.Font,width-40);
+  int top=Math.Max(44,title.Font.Height+20);
+  int height=Math.Min(r.Height-42,top+h+24);
+  if(height<top+h+24)title.Text+=" · 托盘查看全文";
+  SetBounds(r.Left+(r.Width-width)/2,r.Top+20,width,height);
+  title.SetBounds(20,9,width-40,top-10);
+  body.SetBounds(20,top,width-40,height-top-6);
+  title.ForeColor=a.Contains("失败")||a.Contains("异常")?Color.Salmon:Color.Turquoise;
+  if(card!=null&&card.Visible&&Bounds.IntersectsWith(card.Bounds)){
+   if(card.Bottom+Height+6<=r.Bottom)Top=card.Bottom+6;
+   else if(card.Top-Height-6>=r.Top)Top=card.Top-Height-6;
+  }
+  if(!Visible)Show();
  }
- void Idle(){Panel("声令桌面   ·   "+(Profile.Current.Execute?"实际操作":"演练模式"),"右 Alt "+(Profile.Current.Speech==0?"输入指令":"开始说话")+"   /   连按两次 Esc 停止   /   右键托盘更改设置",4600);}
+ void Idle(){if(!rawKeys){Panel("右 Alt 暂不可用","请右键托盘选择输入指令，或重启声令桌面",8000);return;}Panel("声令桌面   ·   "+(Profile.Current.Execute?"实际操作":"演练模式"),"轻按并松开右 Alt "+(Profile.Current.Speech==0?"输入指令":"开始说话 · "+KeyName()+" 提交"+(Profile.Current.Manual?"（仅手动）":""))+"   /   连按两次 Esc 停止   /   右键托盘更改设置",4600);}
  void Cancel(){
-  if(token!=null){token.Cancel();token=null;phase=0;Panel("已取消","没有发送指令",1500);}
+  if(token!=null){ReleaseKey();token.Cancel();token=null;phase=0;Panel("已取消","没有发送指令",1500);}
  }
  class Choice:Form{
   protected override bool ShowWithoutActivation{get{return true;}}
@@ -118,6 +154,10 @@ class Voice:Form{
  void CloseCard(){
   serial++;confirming=false;pending="";
   if(card!=null){card.Dispose();card=null;}
+ }
+ void FinishAnswer(long id,string answer){
+  token=null;phase=0;
+  Respond(id,answer);
  }
  void Respond(long id,string answer){
   if(!confirming||id!=serial||failed||stopping)return;
@@ -140,12 +180,19 @@ class Voice:Form{
   var no=new Button{Text="取消",FlatStyle=FlatStyle.Flat,ForeColor=Color.White,Font=yes.Font};
   no.SetBounds(387,209,145,46);yes.SetBounds(552,209,150,46);
   yes.Click+=(o,e)=>Respond(id,"确认");no.Click+=(o,e)=>Respond(id,"不要");
+  int cw=Math.Min(850,area.Width-32);
+  int ph=Math.Min(area.Height-205,Math.Max(104,Measure(text,preview.Font,cw-80)+14));
+  card.ClientSize=new Size(cw,ph+172);
+  card.Location=new Point(area.Left+(area.Width-cw)/2,area.Top+(area.Height-card.Height)/2);
+  preview.SetBounds(22,53,cw-44,ph);guide.SetBounds(22,ph+61,cw-44,42);
+  no.Location=new Point(cw-343,ph+112);yes.Location=new Point(cw-178,ph+112);
   card.Controls.AddRange(new Control[]{head,preview,guide,no,yes});SetWindowDisplayAffinity(card.Handle,17);card.Show();
  }
  bool active,confirming,stopping;
  long progress,stopAt;
  int denied;
  void WriteLine(string text){
+   if(text.IndexOfAny(new[]{'\n','\r','\0'})>=0)throw new InvalidOperationException("指令中含有无效控制字符");
    byte[] bytes=Encoding.UTF8.GetBytes(text+"\n");
    var pipe=child.StandardInput.BaseStream;pipe.Write(bytes,0,bytes.Length);pipe.Flush();
  }
@@ -154,9 +201,13 @@ class Voice:Form{
   stopping=true;stopAt=clock.ElapsedMilliseconds;
   try{WriteLine("停止");}
   catch{stopping=false;failed=true;Panel("未能停止任务","请连按两次 Esc，再从托盘退出重开",0);return;}
-  if(phase==0)Panel("正在停止上一任务",why,8000);
+  if(phase==0&&!why.Contains("切换"))Problem("执行",why);else if(phase==0)Panel("正在停止上一任务",why,8000);
   reason=why;
  }
+ static int PreviewMs(int length,bool manual){
+  return Math.Min(20000,(manual&&length<=12?1000:1400)+Math.Max(0,length-20)*65);
+ }
+ double asrDuration;
  string reason="";
  void Watch(){
   if(stopping&&clock.ElapsedMilliseconds-stopAt>5000){
@@ -167,16 +218,29 @@ class Voice:Form{
     StopOld("45 秒未收到操作进度，请检查目标窗口或网络");
  }
  void Receive(string s){
+   // The wrapper handles speech. These capability lines describe the CLI only.
+   if(!active && (s.StartsWith("语音转写不可用") && s.Contains("SAYHAND_UNUSED_BUILTIN_TRANSCRIBE")
+     || s.StartsWith("语音：不可用，请在终端输入")
+     || s.StartsWith("权限：非管理员，无法操作以管理员身份运行的窗口")))return;
+   if(s.StartsWith("任务共")||s.StartsWith("✓")){nextRead=0;ReadErrors();}
+   if(s.StartsWith("需要确认："))issue="";
+   if(!stopping&&phase==0&&!confirming&&IsProblem(s)&&!s.StartsWith("已取消")&&!s.StartsWith("■ 已停止")&&!s.Contains("已停止当前任务")&&!s.StartsWith("○ 会话已关闭")){
+    if(s.StartsWith("任务共")&&issue!=""){active=false;return;}
+    progress=clock.ElapsedMilliseconds;
+    Problem("执行",s);
+    if(s.StartsWith("✓")||s.StartsWith("任务共"))active=false;
+    if(!s.Contains("没有权限操作")&&!s.Contains("管理员身份运行")&&!s.Contains("Windows 拒绝了输入"))return;
+   }
    if(!ready&&(s.Contains("模式：")||s.Contains("快捷键："))){ready=true;if(phase==0)Idle();}
    if(s.StartsWith("■ 已停止")||s.StartsWith("○ 会话已关闭")||s.Contains("已停止当前任务")){
      CloseCard();follow="";bool was=stopping;active=confirming=stopping=false;denied=0;
-     if(phase==0)Panel("任务已停止",was?reason:s,8500);return;
+     if(phase==0){if(was && !reason.Contains("切换"))Problem("执行",reason);else if(issue=="")Panel("任务已停止",was?reason:s,8500);}return;
    }
    if(stopping)return;
    if(s.StartsWith("需要确认：")){Ask(s.Substring(5));return;}if(s.StartsWith("→ 回复：")&&s.Contains("请选择联系人")){follow=original;followUntil=clock.ElapsedMilliseconds+90000;}if(confirming&&(s.StartsWith("✓")||s.StartsWith("任务共")))return;
    if(s.StartsWith("已确认")||s.StartsWith("已取消")){CloseCard();progress=clock.ElapsedMilliseconds;if(s.StartsWith("已确认"))Panel("已确认 · 正在执行","连按两次 Esc 停止",5000);}
    if(s.StartsWith("✓")||s.StartsWith("任务共")||s.StartsWith("已取消")){
-     active=confirming=false;denied=0;if(phase==0&&!s.StartsWith("任务共"))Panel("声令桌面",s,3200);return;
+     active=confirming=false;denied=0;if(phase==0&&issue!=""&&!s.StartsWith("已取消")){Problem("执行",issue);return;}if(phase==0&&!s.StartsWith("任务共"))Panel("声令桌面",s,3200);return;
    }
    if(s.StartsWith("→")){
      progress=clock.ElapsedMilliseconds;
@@ -184,10 +248,10 @@ class Voice:Form{
        if(s.Contains("管理员")||s.Contains("没有权限")||++denied>=2){
          StopOld("Windows 拒绝输入。请切回普通窗口，再按右 Alt 发新指令");return;
        }
-       if(phase==0)Panel("Windows 拒绝了输入","再次被拒将停止任务",6000);return;
+       if(phase==0)Problem("执行",s);return;
      }
      if(!s.Contains("未执行")&&!s.Contains("失败"))denied=0;
-     if(phase==0&&active)Panel(!Profile.Current.Execute?"演练预览":s.Contains("失败")?"操作失败":"正在操作   ·   连按两次 Esc 停止",s,12000);
+     if(phase==0&&active&&issue=="")Panel(!Profile.Current.Execute?"演练预览":s.Contains("失败")?"操作失败":"正在操作   ·   连按两次 Esc 停止",s,12000);
    }else if(s.StartsWith("以管理员身份运行本程序"))StopOld("目标窗口权限更高。请切回普通窗口，再按右 Alt");
    else if(phase==0&&(s.Contains("已暂停")||s.Contains("错误")||s.Contains("失败")||s.StartsWith("Error:")))Panel("操作遇到问题",s,8500);
  }
@@ -195,7 +259,7 @@ class Voice:Form{
   if(!ready||failed){Panel("声令桌面尚未就绪","请等待启动完成，或退出托盘程序后重新启动",4000);return;}
   if(token!=null){Cancel();return;}
   if(active&&!confirming&&(follow==""||clock.ElapsedMilliseconds>=followUntil))StopOld("已切换到新的语音指令");if(failed)return;
-  long request=serial;bool answering=confirming;var src=new CancellationTokenSource();token=src;var ct=src.Token;
+  issue="";transcript="";long request=serial;bool answering=confirming;var src=new CancellationTokenSource();token=src;var ct=src.Token;
   try{
    string text;
    if(Profile.Current.Speech==0){
@@ -205,20 +269,23 @@ class Voice:Form{
      var ok=new Button{Text="提交",DialogResult=DialogResult.OK};ok.SetBounds(435,84,125,44);
      var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel};cancel.SetBounds(294,84,125,44);
      win.Controls.AddRange(new Control[]{box,ok,cancel});win.AcceptButton=ok;win.CancelButton=cancel;
-     if(win.ShowDialog()!=DialogResult.OK)return;text=box.Text;
+     if(win.ShowDialog()!=DialogResult.OK)return;ct.ThrowIfCancellationRequested();text=box.Text;
     }
    }else{
-   phase=1;Panel("正在听   ·   "+Profile.Current.Input,"请说出指令，停顿后自动执行    /    Esc 取消",0);
-   byte[] wav=await Task.Run(()=>Mic.Capture(ct,v=>BeginInvoke(new Action(()=>{if(token==src&&phase==1)title.Text="正在听   ·   "+new string('▮',Math.Min(22,1+v/110));})),false));
-   ct.ThrowIfCancellationRequested();phase=2;Panel("正在转写   ·   "+Profile.Current.Input,"Esc 取消",0);
-   text=await Task.Run(()=>SpeechService.Run(Profile.Current,wav,ct));ct.ThrowIfCancellationRequested();
+   phase=1;var signal=ArmKey();
+   Panel("正在听   ·   "+Profile.Current.Input,KeyName()+" 提交   /   Esc 取消   /   "+(signal.Manual?"手动收音":"停顿自动提交")+"   ·   最长 45 秒",0);
+   byte[] wav=await Task.Run(()=>Mic.Capture(ct,v=>BeginInvoke(new Action(()=>{if(token==src&&phase==1)title.Text="正在听   ·   "+new string('▮',Math.Min(22,1+v/110));})),false,signal));ReleaseKey(signal);
+   ct.ThrowIfCancellationRequested();phase=2;var asr=Stopwatch.StartNew();Panel("正在转写   ·   "+Profile.Current.Input,"Esc 取消",0);
+   text=await Task.Run(()=>SpeechService.Run(Profile.Current,wav,ct));ct.ThrowIfCancellationRequested();asrDuration=asr.Elapsed.TotalSeconds;
    }
    text=text.Replace("\r"," ").Replace("\n"," ").Trim();
-   if(text.Length==0||text.Trim('。','！','!',' ','，','？')==""||text.Length>500)throw new InvalidOperationException("未识别到有效指令");
+   transcript=text;if(text.Length==0||text.Trim('。','！','!',' ','，','？')=="")throw new InvalidOperationException("未识别到有效指令");
+   transcript=text;issue="";
+   if(text.Length>500)throw new InvalidOperationException("指令超过 500 字，请分段说。右键托盘查看全文");
    if((answering&&request!=serial)||(!answering&&confirming)){Panel("确认状态已变化","请重新核对后再说",3000);return;}
    if(answering){
     string decision=Decision(text,MessageAction());
-    if(decision!=""){token=null;Respond(request,decision);return;}
+    if(decision!=""){FinishAnswer(request,decision);return;}
     if(!MessageAction()||!System.Text.RegularExpressions.Regex.IsMatch(text,"^(改成|改为|修改|换成|收件人改|内容改|改发给|应该是)")){
      Panel("仍在等待确认","未执行。请点击按钮，或按右 Alt 说“确认”或“取消”",4500);return;
     }
@@ -227,32 +294,32 @@ class Voice:Form{
     text="上次请求："+follow+"。本次对收件人的补充："+text+"。先核对，再询问发送。";
    }
    if(text.TrimEnd('。','！','!')=="取消"){Cancel();return;}
-   phase=3;Panel(Profile.Current.Execute?"即将执行   ·   Esc 取消":"即将演练   ·   Esc 取消",text,0);await Task.Delay(1400,ct);
+   phase=3;
+   int previewMs=PreviewMs(text.Length,Profile.Current.Manual&&Profile.Current.Speech!=0);
+   string timing=Profile.Current.Speech==0?"":"转写 "+asrDuration.ToString("0.0")+" 秒 · ";
+   Panel(timing+(previewMs/1000.0).ToString("0.0")+" 秒后"+(Profile.Current.Execute?"执行":"演练")+" · Esc 取消",text,0);
+   await Task.Delay(previewMs,ct);
    ct.ThrowIfCancellationRequested();if(GetAsyncKeyState(27)<0){Cancel();return;}
-   while(stopping)await Task.Delay(80,ct);ct.ThrowIfCancellationRequested();if(failed||(answering&&serial!=request)||(!answering&&confirming))return;if(answering)CloseCard();original=text;follow="";WriteLine(text);active=true;confirming=false;denied=0;progress=clock.ElapsedMilliseconds;
-   Panel(Profile.Current.Execute?"模型正在核对指令   ·   连按两次 Esc 停止":"演练中   ·   不操作鼠标和键盘",text,15000);
+   while(stopping)await Task.Delay(80,ct);ct.ThrowIfCancellationRequested();if(failed||(answering&&serial!=request)||(!answering&&confirming))return;if(answering)CloseCard();original=text;follow="";
+   if(logPath!=null){try{offset=new FileInfo(logPath).Length;}catch(IOException){logPath=null;}}
+   WriteLine(text);active=true;confirming=false;denied=0;progress=clock.ElapsedMilliseconds;
+   Panel(Profile.Current.Execute?"等待模型响应   ·   连按两次 Esc 停止":"演练中   ·   不操作鼠标和键盘",text,15000);
   }catch(OperationCanceledException){}
   catch(Exception ex){
    if(!ct.IsCancellationRequested){
     
     string why=Profile.Error(ex);
-    Panel("指令未发送",why,6500);
+    if(ex is IOException)why=phase==3?"操作引擎通信中断，请重启声令桌面":"读取数据失败，请检查设备或网络连接";
+    if(ex is WebException&&((WebException)ex).Status==WebExceptionStatus.Timeout)why="语音服务响应超时，请检查网络后重试";
+    Problem(phase==1?"录音":phase==2?"转写": "提交",why);
    }
-  }finally{if(token==src){token=null;phase=0;}src.Dispose();}
+  }finally{if(token==src){ReleaseKey();token=null;phase=0;}src.Dispose();}
  }
  void Tick(object o,EventArgs e){
   long now=clock.ElapsedMilliseconds;
-  Watch();if(confirming&&clock.ElapsedMilliseconds-askedAt>120000){Respond(serial,"不要");}else if(confirming&&token==null&&GetAsyncKeyState(27)<0)Respond(serial,"不要");if(show.WaitOne(0)&&phase==0)Idle();
+  ReadErrors();Watch();if(confirming&&clock.ElapsedMilliseconds-askedAt>120000){Respond(serial,"不要");}else if(confirming&&token==null&&GetAsyncKeyState(27)<0)Respond(serial,"不要");if(show.WaitOne(0)&&phase==0)Idle();
   if(token!=null&&GetAsyncKeyState(27)<0)Cancel();
-  if(hide>0&&now>=hide){Hide();hide=0;}
-  bool alt=GetAsyncKeyState(165)<0;
-  if(alt){
-   if(!pressed){pressed=true;down=now;combo=false;}
-   for(int k=1;k<256&&!combo;k++)if(k!=18&&k!=165&&GetAsyncKeyState(k)<0)combo=true;
-  }else if(pressed){
-   pressed=false;
-   if(!configuring&&!(phase==1&&Profile.Current.Speech==0)&&!combo&&now-down<1500&&now-last>380){last=now;Listen();}
-  }
+  if(phase==0&&Visible&&title.Text.Contains("异常")&&issue!=""&&GetAsyncKeyState(27)<0)Hide();if(hide>0&&now>=hide){Hide();hide=0;}
  }
  void Output(object o,DataReceivedEventArgs e){
   if(closing||configuring||o!=child||String.IsNullOrWhiteSpace(e.Data))return;
@@ -265,10 +332,10 @@ class Voice:Form{
   child.Dispose();
  }
  void Quit(){
-  closing=true;Cancel();CloseCard();tray.Visible=false;tray.Dispose();End();Application.ExitThread();
+  closing=true;if(rawKeys)UnhookWindowsHookEx(altHook);Cancel();CloseCard();tray.Visible=false;tray.Dispose();End();Application.ExitThread();
  }
  void Connect(){
-  ready=failed=active=confirming=stopping=false;
+  logPath=null;offset=0;ready=failed=active=confirming=stopping=false;
   Panel("正在启动   ·   "+Profile.Current.Provider,Profile.Current.Input+"   /   "+Profile.Current.Model,0);
   child=new Process();child.StartInfo=Profile.Start(Profile.Current.Execute?"run --execute":"run");child.StartInfo.RedirectStandardInput=true;
   child.OutputDataReceived+=Output;child.ErrorDataReceived+=Output;
@@ -286,17 +353,17 @@ class Voice:Form{
   BackColor=Color.FromArgb(24,34,46);Opacity=.96;ClientSize=new Size(610,104);
   title.SetBounds(20,11,570,30);body.SetBounds(20,44,570,54);
   title.Font=new Font("Microsoft YaHei UI",12,FontStyle.Bold);body.Font=new Font("Microsoft YaHei UI",11);
-  title.ForeColor=Color.FromArgb(112,234,206);body.ForeColor=Color.White;body.AutoEllipsis=true;
+  title.ForeColor=Color.FromArgb(112,234,206);body.ForeColor=Color.White;body.UseMnemonic=title.UseMnemonic=false;
   Controls.AddRange(new Control[]{title,body});SetWindowDisplayAffinity(Handle,17);
   tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);tray.Text="声令桌面";tray.Visible=true;
   tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left&&phase==0)Idle();};
   var menu=new ContextMenuStrip();
   menu.Items.Add("输入指令   ·   右 Alt",null,(o,e)=>Listen());
-  menu.Items.Add("账号与设置",null,(o,e)=>Settings());
+  AddSpeechMenu(menu);menu.Items.Add("账号与设置",null,(o,e)=>Settings());
   menu.Items.Add("退出声令桌面",null,(o,e)=>Quit());tray.ContextMenuStrip=menu;
-  Connect();
+  StartKeys();Connect();
   var t=new System.Windows.Forms.Timer(){Interval=15};t.Tick+=Tick;t.Start();
-  var health=new System.Windows.Forms.Timer(){Interval=1200};health.Tick+=(o,e)=>{if(!configuring&&child.HasExited&&!failed){failed=true;Cancel();CloseCard();Panel("声令桌面引擎已退出","右键托盘图标，打开「账号与设置」检查模型授权",0);}};health.Start();
+  var health=new System.Windows.Forms.Timer(){Interval=1200};health.Tick+=(o,e)=>{if(!configuring&&child.HasExited&&!failed){failed=true;Cancel();CloseCard();Problem("引擎","进程已退出，退出码 "+child.ExitCode+"。"+issue);}};health.Start();
   Application.Run();
  }
  [STAThread]static int Main(string[] args){
@@ -317,5 +384,3 @@ class Voice:Form{
   }catch(Exception ex){MessageBox.Show("无法启动，请完整解压并保留 engine 文件夹。\n"+Profile.Error(ex),"声令桌面");return 1;}
  }
 }
-
-
