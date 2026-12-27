@@ -17,3 +17,6 @@ bin/
 obj/
 Thumbs.db
 Desktop.ini
+
+/macOS/dist/
+.DS_Store

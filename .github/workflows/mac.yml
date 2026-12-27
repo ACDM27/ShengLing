@@ -1,0 +1,23 @@
+name: macOS Universal
+on:
+  push:
+    branches: [macos/preview]
+    paths: ["macOS/**", ".github/workflows/mac.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash macOS/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ShengLing-universal
+          path: macOS/dist/
+          if-no-files-found: error
+          retention-days: 7
