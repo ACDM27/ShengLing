@@ -1,184 +1,193 @@
 using System;
 using System.Diagnostics;
-using System.Windows.Forms;
-using System.Drawing;
-using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Threading;
 using System.Threading.Tasks;
 
-class Setup:Form {
- Color ink=Color.FromArgb(21,39,62),muted=Color.FromArgb(74,94,115),blue=Color.FromArgb(18,88,205),light=Color.FromArgb(235,242,253),teal=Color.FromArgb(100,227,210);
- Panel rail,main;
- Label[] steps=new Label[3]; Label feedback;
- Button next,back;
+partial class Setup:Surface {
  int page,provider,speech;
- bool connected,busy,live;
- string[] keys={"","",""};
+ bool connected,busy,live,manual,closed;
+ string[] keys={"","",""},voiceKeys={"","",""};
  string[] ids={"deepseek-flash","gpt-6.1-terra","gpt-6.1-terra"};
  string[] names={"DeepSeek","ChatGPT","OpenAI API"};
+ string[] modes={"键盘输入","DeepSeek","小米 MiMo"};
  string[] available=new string[0];
- string extra="",mic="";
+ string[] headings={"操作模型","语音与输入","快捷键","执行权限"};
+ string[] hints={"选择理解屏幕、规划步骤和操作电脑的模型。","选择如何把你的指令转换为文字。","点击右侧按键框，再按单键或组合键。提交键仅在录音中生效。","决定助手可以如何操作这台电脑。"};
+ string[] icons={"\uE8B8","\uE720","\uE765","\uE72E"};
  Process job;
+ CancellationTokenSource recording;
+ StackPanel panel,nav;
+ ScrollViewer scroll;
+ TextBlock feedback,headline,sub;
+ Button save,prev;
  ComboBox models;
- TextBox key,other;
- float ScaleFactor=1;
- static Font F(float size,bool bold=false){return new Font("Microsoft YaHei UI",size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
- T Put<T>(Control p,T c,int x,int y,int w,int h)where T:Control{
-  c.SetBounds(x,y,w,h);p.Controls.Add(c);return c;
+ public Setup(int initialPage=0){
+  var p=Profile.Current;provider=p.Deep?0:p.Api?2:1;keys[provider]=p.ApiKey??"";ids[provider]=p.Model;speech=p.Speech;live=p.Execute;voiceKeys[speech]=p.SpeechKey??"";manual=p.Manual;bindings=Shortcut.Bindings(p);twice=p.DoubleStop;mode=p.TalkMode;BindKeys();
+  Title="声令桌面 · 设置";Width=Math.Min(906,SystemParameters.WorkArea.Width);Height=Math.Min(640,SystemParameters.WorkArea.Height);
+  var rail=Col();rail.Width=177;
+  var brand=Row(Mark(),Gap(T("声令桌面",20,Ink,true),10));DragFrom(brand);
+  rail.Children.Add(Gap(brand,6,8,0,36));
+  nav=Col();rail.Children.Add(nav);
+  var side=new DockPanel();var ver=Col(T("Windows  ·  0.4.3",12,Grey),Gap(T("设置仅保存在本机",12,Grey),0,5));Gap(ver,8,0,0,12);
+  DockPanel.SetDock(ver,Dock.Bottom);side.Children.Add(ver);side.Children.Add(rail);
+  var left=Box(side,"#F1F6FF",19,16);left.CornerRadius=new CornerRadius(20,0,0,20);DockPanel.SetDock(left,Dock.Left);
+  var right=new DockPanel();var layout=new DockPanel();layout.Children.Add(left);layout.Children.Add(Gap(right,28,24,28,22));shell.Child=layout;
+  headline=T("",24,Ink,true);sub=T("",14,Grey);var title=Col(headline,Gap(sub,0,7));DragFrom(title);
+  var header=Gap(Pair(title,IconBtn("\uE711","关闭，不保存",()=>Close())),0,0,0,18);DockPanel.SetDock(header,Dock.Top);right.Children.Add(header);
+  feedback=T("",13,Grey);prev=Btn("上一步",()=>Go(page-1),false,82);save=Btn("保存设置",()=>SaveAll(),true,114);
+  var next=Btn("下一步",()=>Go(page+1),false,82);next.Name="NextPage";
+  var bottom=Col(Gap(new Border{Height=1,Background=C(Line)},0,10,0,12),Pair(Gap(Scroll(feedback,68),0,0,9),Row(prev,Gap(next,7),Gap(save,7))));
+  nextPage=next;
+  DockPanel.SetDock(bottom,Dock.Bottom);right.Children.Add(bottom);
+  panel=Col();scroll=Scroll(panel,800);right.Children.Add(scroll);
+  Closed+=(o,e)=>{closed=true;if(recording!=null)recording.Cancel();try{if(job!=null&&!job.HasExited)job.Kill();}catch{}};
+  PreviewKeyDown+=(o,e)=>{if(!e.Handled&&e.Key==Key.Escape){if(recording!=null)recording.Cancel();else Close();e.Handled=true;}};
+  Go(initialPage);
  }
- Label L(Control p,string s,int x,int y,int w,int h,int size,Color color,bool bold=false){
-  return Put(p,new Label{Text=s,AutoSize=false,Font=F(size,bold),ForeColor=color,TextAlign=ContentAlignment.MiddleLeft,UseMnemonic=false},x,y,w,h);
- }
- Button B(Control p,string s,int x,int y,int w,int h,bool on,Action fn){
-  var b=Put(p,new Button{Font=F(15,true),Text=s,FlatStyle=FlatStyle.Flat,ForeColor=on?Color.White:blue,BackColor=on?blue:light,Cursor=Cursors.Hand,UseVisualStyleBackColor=false},x,y,w,h);
-  b.FlatAppearance.BorderSize=0;b.Click+=(o,e)=>fn();return b;
- }
- TextBox Secret(string val,int y){
-  var t=Put(main,new TextBox{UseSystemPasswordChar=true,Font=F(18),Text=val,MaxLength=512},0,y,501,34);
-  var reveal=Put(main,new CheckBox{Text="显示",Font=F(14),ForeColor=muted},514,y,74,30);
-  reveal.CheckedChanged+=(o,e)=>t.UseSystemPasswordChar=!reveal.Checked;return t;
- }
- void Notice(string s,bool error=false){feedback.ForeColor=error?Color.Firebrick:Color.FromArgb(0,112,98);feedback.Text=s;}
- void Wait(bool b){busy=b;main.Enabled=next.Enabled=back.Enabled=!b;UseWaitCursor=b;}
- public Setup(){
-  Text="声令桌面  /  连接与设置";StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
-  AutoScaleMode=AutoScaleMode.None;BackColor=Color.White;ClientSize=new Size(922,596);Font=F(15);Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-  var x=Profile.Current;provider=x.Deep?0:x.Api?2:1;keys[provider]=x.ApiKey;ids[provider]=x.Model;speech=x.Speech;live=x.Execute;extra=x.SpeechKey;
-  rail=Put(this,new Panel{BackColor=ink},0,0,248,596);
-  Put(rail,new PictureBox{Image=Icon.ToBitmap(),SizeMode=PictureBoxSizeMode.Zoom},26,37,50,50);
-  L(rail,"声令桌面",88,35,155,50,27,Color.White,true);
-  L(rail,"用声音，指挥电脑",28,107,209,26,15,teal,true);
-  for(int i=0;i<3;i++)steps[i]=L(rail,"",24,195+66*i,201,51,16,Color.White,true);
-  L(rail,"右 Alt   唤起助手\nEsc × 2   停止任务",27,473,210,73,15,Color.FromArgb(185,210,231));
-  main=Put(this,new Panel(),286,32,609,424);
-  feedback=L(this,"",286,458,602,53,15,muted);
-  back=B(this,"上一步",286,522,107,46,false,()=>{Remember();page--;Draw();});
-  next=B(this,"下一步",709,522,176,46,true,()=>Advance());
-  FormClosing+=(o,e)=>{if(recording!=null)recording.Cancel();try{if(job!=null&&!job.HasExited)job.Kill();}catch{}};
-  Draw();
-  using(var g=CreateGraphics())ScaleFactor=Math.Min(g.DpiX/96f,Math.Min((Screen.PrimaryScreen.WorkingArea.Width-28)/922f,(Screen.PrimaryScreen.WorkingArea.Height-60)/596f));
-  if(Math.Abs(ScaleFactor-1)>.02f){Scale(new SizeF(ScaleFactor,ScaleFactor));ScaleFonts(this);}
- }
- void ScaleFonts(Control c){foreach(Control t in c.Controls){t.Font=F(t.Font.Size*ScaleFactor,t.Font.Bold);ScaleFonts(t);}}
- void Remember(){
-  if(page==0){if(key!=null)keys[provider]=key.Text.Trim();ids[provider]=models.Text.Trim();}
-  if(page==1&&other!=null)extra=other.Text.Trim();
- }
- void Draw(){
-  main.SuspendLayout();while(main.Controls.Count>0)main.Controls[0].Dispose();
-  Notice("");back.Visible=page>0;next.Text=page==2?"保存并启动":"下一步  →";
-  string[] labels={"连接模型","选择输入方式","检查并启动"};
-  for(int i=0;i<3;i++){steps[i].Text="   "+(i<page?"✓ ":"0"+(i+1))+"      "+labels[i];steps[i].BackColor=i==page?Color.FromArgb(41,66,97):ink;steps[i].ForeColor=i<=page?teal:Color.FromArgb(164,188,211);}
-  L(main,new[]{"选择电脑操作模型","你想怎样下达指令？","声令桌面已准备就绪"}[page],0,0,605,53,28,ink,true);
-  if(page==0)ModelPage();else if(page==1)InputPage();else Summary();
-  if(Math.Abs(ScaleFactor-1)>.02f){foreach(Control c in main.Controls)c.Scale(new SizeF(ScaleFactor,ScaleFactor));ScaleFonts(main);}
-  main.ResumeLayout();
- }
- void ModelPage(){
-  key=null;
-  L(main,"模型根据截图理解你的指令。选择一种连接方式即可。",0,54,600,33,16,muted);
-  for(int j=0;j<3;j++){int n=j;B(main,names[n],n*198,103,185,46,n==provider,()=>{
-    if(n==provider)return;Remember();connected=false;provider=n;available=new string[0];speech=n==0?1:0;Draw();
-  });}
-  if(provider==1){
-    L(main,"使用 ChatGPT 订阅",0,167,585,34,18,ink,true);
-    L(main,"在浏览器完成授权。已授权过 Sayhand 的用户可直接同步模型。\n登录信息由 Sayhand 保存在当前 Windows 用户下。",0,207,590,60,15,muted);
-    B(main,"登录 ChatGPT",0,278,180,40,true,async ()=>await Link("login"));
-    B(main,"同步模型",192,278,145,40,false,async ()=>await Link("models"));
-    B(main,"切换账号",349,278,130,40,false,async ()=>await Link("login --new"));
-  }else{
-    L(main,names[provider]+"  API Key",0,162,225,34,16,ink,true);
-    var url=provider==0?"https://platform.deepseek.com/api_keys":"https://platform.openai.com/api-keys";
-    B(main,provider==0?"前往 DeepSeek 登录并创建密钥 ↗":"前往 OpenAI 创建密钥 ↗",280,159,301,36,false,()=>Browse(url));
-    key=Secret(keys[provider],209);key.TextChanged+=(o,e)=>{connected=false;available=new string[0];Notice("");};
-    L(main,provider==0?"粘贴密钥后同步支持截图的模型。API 按用量计费。":"使用支持截图和工具调用的模型。API 与订阅分开计费。",0,246,600,32,15,muted);
-    B(main,provider==0?"验证并同步模型":"验证密钥和模型",0,286,184,40,true,async ()=>await Link(""));
-    L(main,"密钥仅加密保存在当前 Windows 账号下。",198,283,400,45,14,muted);
+ Button nextPage;
+ void Wait(bool b){busy=b;nav.IsEnabled=panel.IsEnabled=prev.IsEnabled=nextPage.IsEnabled=save.IsEnabled=!b;}
+ void Notice(string s,bool error=false){feedback.Text=s;feedback.Foreground=C(error?Red:Grey);}
+ void Go(int index){
+  if(busy||index<0||index>3)return;
+  if(page==0&&provider==2&&models!=null&&models.IsEditable)ids[2]=models.Text.Trim();
+  EndCapture();page=index;panel.Children.Clear();nav.Children.Clear();scroll.ScrollToTop();headline.Text=headings[page];sub.Text=hints[page];Notice("");
+  prev.Visibility=page==0?Visibility.Collapsed:Visibility.Visible;nextPage.Visibility=page==3?Visibility.Collapsed:Visibility.Visible;
+  for(int i=0;i<4;i++){
+   int n=i;string color=n==page?Blue:Grey;
+   var b=Btn(Row(Glyph(icons[n],17,color),Gap(T(headings[n],15,color,true),13)),()=>Go(n),false,0,48);
+   b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Background=C(n==page?White:"#F1F6FF");b.BorderBrush=C(n==page?Line:"#F1F6FF");
+   nav.Children.Add(Gap(b,0,0,0,6));
   }
-  L(main,"操作模型",0,354,104,42,16,ink,true);
-  models=Put(main,new ComboBox{Font=F(17),DropDownStyle=provider==2?ComboBoxStyle.DropDown:ComboBoxStyle.DropDownList},106,358,475,36);
-  models.Items.AddRange(available.Length==0?new string[]{ids[provider]}:available);
-  models.SelectedIndex=Math.Max(0,models.FindStringExact(ids[provider]));
-  if(provider==2)models.TextChanged+=(o,e)=>connected=false;
-  if(connected)Notice("已连接 · "+names[provider]);
-  else if(provider==1)Notice("点「登录 ChatGPT」或「同步模型」继续。");
-  else Notice("填写密钥后，点「下一步」也会自动验证。");
+  if(page==0)ModelPage();else if(page==1)InputPage();else if(page==2)KeysPage();else PermissionPage();
+  Fade(panel);
  }
- void Browse(string url){try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch{Notice("无法打开浏览器，请手动访问 "+url,true);}}
+ void Group(string label,FrameworkElement child){
+  var h=T(label,14,Ink,true);panel.Children.Add(Gap(h,0,0,0,9));panel.Children.Add(Gap(child,0,0,0,17));
+ }
+ Grid Options(string[] options,string[] desc,int selected,Action<int> change){
+  var g=new Grid();
+  for(int i=0;i<options.Length;i++){
+   int n=i;g.ColumnDefinitions.Add(new ColumnDefinition());bool pick=n==selected;
+   var line=Pair(T(options[n],15,pick?Blue:Ink,true),pick?Glyph("\uE73E",14,Blue):T(""));
+   var b=Btn(Col(line,Gap(T(desc[n],12,Grey),0,5)),()=>{if(!pick){change(n);Go(page);}},false,0,76);
+   b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Background=C(pick?"#EFF6FF":White);b.BorderBrush=C(pick?Blue:Line);b.Padding=M(12,6);
+   Gap(b,i==0?0:4,0,i==options.Length-1?0:4);Grid.SetColumn(b,i);g.Children.Add(b);
+  }
+  return g;
+ }
+ FrameworkElement Secret(string value,Action<string> update,string url){
+  var pwd=new PasswordBox{Password=value,FontSize=16,BorderThickness=new Thickness(0),VerticalContentAlignment=VerticalAlignment.Center};
+  var visible=new TextBox{Visibility=Visibility.Collapsed,FontSize=15,BorderThickness=new Thickness(0),VerticalContentAlignment=VerticalAlignment.Center};
+  pwd.PasswordChanged+=(o,e)=>update(pwd.Password.Trim());
+  visible.TextChanged+=(o,e)=>{if(visible.IsVisible)pwd.Password=visible.Text;};
+  var inside=new Grid();inside.Children.Add(pwd);inside.Children.Add(visible);
+  Button reveal=null;reveal=Btn("显示",()=>{
+   bool on=pwd.Visibility==Visibility.Visible;
+   if(on)visible.Text=pwd.Password;
+   visible.Visibility=on?Visibility.Visible:Visibility.Collapsed;pwd.Visibility=on?Visibility.Collapsed:Visibility.Visible;
+   reveal.Content=on?"隐藏":"显示";
+  },false,60,32);
+  return Pair(Box(Pair(Gap(inside,9,0,6),reveal),White,10,4,Line),Gap(Btn("获取密钥 ↗",()=>Browse(url),false,108,42),10));
+ }
+ void Browse(string url){try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}catch{Notice("无法打开浏览器，请检查默认浏览器。",true);}}
+ void ModelPage(){
+  Group("连接方式",Options(names,new[]{"API 密钥","订阅授权","API 密钥"},provider,i=>{provider=i;connected=false;available=new string[0];}));
+  if(provider==1){
+   var account=Col(T("ChatGPT 订阅",16,Ink,true),Gap(T("在浏览器完成授权。已登录的账号可以直接同步模型。",13,Grey),0,6),Gap(Row(Btn("登录 ChatGPT",async()=>await Link("login"),true),Gap(Btn("同步模型",async()=>await Link("models")),8),Gap(Btn("切换账号",async()=>await Link("login --new")),8)),0,14));
+   panel.Children.Add(Gap(Box(account,"#F6F9FE",14,16,Line),0,0,0,19));
+  }else{
+   Group(names[provider]+" · API Key",Secret(keys[provider],v=>{keys[provider]=v;connected=false;available=new string[0];},provider==0?"https://platform.deepseek.com/api_keys":"https://platform.openai.com/api-keys"));
+   panel.Children.Add(Gap(Pair(T("密钥由 Windows 加密保存。API 按用量计费。",13,Grey),Btn("验证并同步",async()=>await Link(""),true)),0,0,0,16));
+  }
+  models=new ComboBox{IsEditable=provider==2,Height=40,FontSize=15,Foreground=C(Ink),Background=C(White),BorderBrush=C(Line),Padding=M(10,6),VerticalContentAlignment=VerticalAlignment.Center};
+  models.ItemsSource=available.Length==0?new[]{ids[provider]}:available;models.SelectedItem=ids[provider];if(models.SelectedIndex<0)models.SelectedIndex=0;
+  models.SelectionChanged+=(o,e)=>{if(models.SelectedItem!=null)ids[provider]=models.SelectedItem.ToString();};
+  models.AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler((o,e)=>{if(provider==2&&models.IsEditable&&models.IsKeyboardFocusWithin){ids[provider]=models.Text.Trim();connected=false;}}));
+  if(provider!=2)models.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ComboBox'>
+   <Grid><ToggleButton Focusable='False' IsChecked='{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}'>
+   <ToggleButton.Template><ControlTemplate TargetType='ToggleButton'><Border Background='#F6F9FE' CornerRadius='10' BorderBrush='#CFDEF5' BorderThickness='1'><Path Margin='0,0,16,0' VerticalAlignment='Center' HorizontalAlignment='Right' Stroke='#1663EA' StrokeThickness='1.7' Data='M0,0 L5,5 L10,0'/></Border></ControlTemplate></ToggleButton.Template></ToggleButton>
+   <ContentPresenter Margin='14,0,38,0' VerticalAlignment='Center' IsHitTestVisible='False' Content='{TemplateBinding SelectionBoxItem}'/>
+   <Popup Name='PART_Popup' IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom' AllowsTransparency='True' Focusable='False'>
+   <Border Background='White' BorderBrush='#CFDEF5' BorderThickness='1' Padding='6' CornerRadius='8' MinWidth='{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}'>
+   <ScrollViewer MaxHeight='210' VerticalScrollBarVisibility='Auto'><ItemsPresenter/></ScrollViewer></Border></Popup></Grid></ControlTemplate>");
+  Group("当前操作模型",models);
+  panel.Children.Add(T("语音转写单独设置，切换操作模型不会自动更换语音服务。",13,Grey));
+  Notice(connected?"模型已同步":"选择服务后可同步模型列表");
+ }
  async Task<bool> Link(string command){
-  if(busy)return false;Remember();int mode=provider;string k=keys[mode],id=ids[mode];
-  if(mode!=1&&(k.Length<8||System.Text.RegularExpressions.Regex.IsMatch(k,@"\s"))){Notice("请粘贴完整的 API Key，不能含空格。",true);return false;}
+  if(busy)return false;
+  if(page==0&&provider==2)ids[2]=models.Text.Trim();
+  int mode=provider;string k=keys[mode],id=ids[mode];
+  if(mode!=1&&(k.Length<8||System.Text.RegularExpressions.Regex.IsMatch(k,@"\s"))){Notice("请填写完整的 API Key。",true);return false;}
   if(mode==2&&!Profile.Valid(id)){Notice("请填写有效的模型 ID。",true);return false;}
-  Wait(true);connected=false;Notice(command.StartsWith("login")?"请在浏览器完成授权，登录后将自动同步模型。":"正在验证连接…");
+  Wait(true);connected=false;Notice(command.StartsWith("login")?"请在浏览器完成授权…":"正在验证连接…");
   try{
    var items=await Task.Run(()=>{
     if(mode==0)return Profile.Sync(k);
     if(mode==2){Profile.CheckApi(k,id);return new string[]{id};}
     return Profile.Models(Profile.Call(command+" --provider openai --auth chatgpt",command.StartsWith("login")?240:25,p=>job=p));
    });
-   if(IsDisposed)return false;
+   if(closed)return false;
    if(items.Length==0)throw new InvalidOperationException("未获取到可用模型，请重试。");
-   available=items;models.Items.Clear();models.Items.AddRange(items);models.SelectedIndex=Math.Max(0,models.FindStringExact(id));connected=true;
-   Notice("连接成功 · "+items.Length+" 个可选模型，当前为 "+models.Text);return true;
-  }catch(Exception ex){if(!IsDisposed)Notice(Profile.Error(ex),true);return false;}finally{job=null;if(!IsDisposed)Wait(false);}
+   available=items;ids[mode]=Array.IndexOf(items,id)>=0?id:items[0];connected=true;
+   if(page==0){models.ItemsSource=items;models.SelectedItem=ids[mode];}
+   Notice("已同步 "+items.Length+" 个模型");return true;
+  }catch(Exception ex){if(!closed)Notice(Profile.Error(ex),true);return false;}finally{job=null;if(!closed)Wait(false);}
  }
  void InputPage(){
-  other=null;
-  L(main,"轻按右 Alt 调出输入。说完按收音键提交，右键托盘可设置。",0,55,600,40,16,muted);
-  string[] modes={"键盘输入","DeepSeek 语音","小米 MiMo"};
-  for(int j=0;j<3;j++){int n=j;B(main,modes[n],n*198,118,185,47,n==speech,()=>{if(n==speech)return;Remember();extra="";speech=n;Draw();});}
-  bool reuse=speech==1&&provider==0;
-  if(speech==0){
-   L(main,"不需要麦克风或语音密钥",0,201,580,43,20,ink,true);
-   L(main,"按右 Alt，在输入框键入指令，按 Enter 提交。\n之后可在托盘设置中启用语音。",0,255,580,70,16,muted);
-  }else if(reuse){
-   L(main,"已复用上一步的 DeepSeek 密钥",0,201,590,45,20,ink,true);
-   L(main,"录音会发送到 DeepSeek 进行识别，按其 API 规则计费。\n无需单独安装录音或听写软件。",0,256,580,70,16,muted);
-  }else{
-   L(main,modes[speech]+" API Key",0,194,360,35,16,ink,true);
-   B(main,"获取密钥 ↗",437,193,143,36,false,()=>Browse(speech==1?"https://platform.deepseek.com/api_keys":"https://platform.xiaomimimo.com/"));
-   other=Secret(extra,247);
-   L(main,"录音会发给所选语音服务，可能产生 API 费用。",0,294,580,44,15,muted);
-  }
-  if(speech!=0){
-   B(main,"试说一句",0,359,145,44,false,()=>TryVoice());
-   L(main,"可选 · 点击后开始录音，只显示转写，不操作电脑。",158,358,446,46,14,muted);
-   Notice("下一步将检查默认麦克风。若设备不可用，可选键盘输入。");
-  }
+  Group("输入来源",Options(modes,new[]{"文字指令","语音转文字","语音转文字"},speech,i=>speech=i));
+  if(speech==0){panel.Children.Add(Box(T("使用开始键唤起输入框。按 Enter 提交，Esc 取消。",15),Pale,12,17));return;}
+  if(speech==1&&provider==0)panel.Children.Add(Gap(Box(T("使用操作模型的 DeepSeek 密钥，无需重复填写。"),Pale,12,16),0,0,0,16));
+  else Group(modes[speech]+" · API Key",Secret(voiceKeys[speech],v=>voiceKeys[speech]=v,speech==1?"https://platform.deepseek.com/api_keys":"https://platform.xiaomimimo.com/"));
+  panel.Children.Add(Box(Col(Pair(T("默认麦克风",15,Ink,true),Btn("试说一句",()=>TryVoice(),true)),Gap(T("试音时停顿自动结束，Esc 取消。录音会发往 "+modes[speech]+"，仅转写，不执行。可能产生 API 费用。",13,Grey),0,12)),"#F6F9FE",12,16,Line));
+  Notice("收音键和手动模式可在「快捷键」中调整");
  }
- Profile Draft(){return new Profile{Manual=Profile.Current.Manual,FinishKey=Profile.Current.FinishKey,Deep=provider==0,Api=provider!=1,ApiKey=provider==1?"":keys[provider],Model=ids[provider],Speech=speech,SpeechKey=speech==0||speech==1&&provider==0?"":extra,Execute=live};}
- bool Enough(){Remember();if(speech!=0&&!(speech==1&&provider==0)&&extra.Length<8){Notice("请填写语音服务密钥，或选择键盘输入。",true);return false;}return true;}
- CancellationTokenSource recording;
- async void TryVoice(){
-  if(!Enough())return;var x=Draft();Wait(true);recording=new CancellationTokenSource();var ct=recording.Token;
-  try{
-   Notice("正在听，请说一句话。停顿后自动结束，按 Esc 取消。");
-   var data=await Task.Run(()=>Mic.Capture(ct,n=>{},false));ct.ThrowIfCancellationRequested();
-   Notice("正在转写…");var r=await Task.Run(()=>SpeechService.Run(x,data,ct));if(!IsDisposed)Notice("识别结果 · "+r);
-  }catch(Exception ex){if(!IsDisposed)Notice(ct.IsCancellationRequested?"已取消试音":Profile.Error(ex),true);}
-  finally{recording.Dispose();recording=null;if(!IsDisposed)Wait(false);}
- }
- protected override bool ProcessCmdKey(ref Message m,Keys k){if(k==Keys.Escape&&recording!=null){recording.Cancel();return true;}return base.ProcessCmdKey(ref m,k);}
- void Summary(){
+ void PermissionPage(){
+  Group("操作权限",Options(new[]{"演练模式","实际操作"},new[]{"只预览，不操作电脑","允许点击和输入"},live?1:0,i=>live=i==1));
   var x=Draft();
-  L(main,"确认服务和权限后，即可从系统托盘唤起助手。",0,56,590,36,16,muted);
-  L(main,"操作模型     "+x.Provider+"   /   "+x.Model,0,109,588,38,17,ink,true);
-  L(main,"输入方式     "+x.Input+"   ·   "+mic,0,152,588,38,16,ink);
-  B(main,"先演练",0,213,272,46,!live,()=>{live=false;Draw();});
-  B(main,"允许操作电脑",288,213,293,46,live,()=>{live=true;Draw();});
-  L(main,live?"允许移动鼠标、输入文字和打开应用。发送、删除、付款等操作会要求确认。":"演练只预览动作，不控制鼠标键盘。可在托盘设置里切换。",0,272,583,59,16,ink);
-  L(main,"两种模式都会把指令和屏幕截图发送至 "+(provider==0?"DeepSeek":"OpenAI")+"。请先关闭敏感窗口。连按两次 Esc 可停止任务。",0,342,585,71,15,muted);
-  Notice("下次将直接启动。右键托盘图标可重新配置。");
+  Group("配置概览",Box(Col(Pair(T("桌面操作",14,Grey),T(x.Provider+"  /  "+x.Model,14,Ink,true)),Gap(Pair(T("输入方式",14,Grey),T(x.Input,14,Ink,true)),0,14),Gap(Pair(T("录音结束",14,Grey),T(speech==0?"不使用麦克风":mode==1?"松开提交":mode==2?"同键启停":manual?"手动提交":"自动或手动",14,Ink,true)),0,14)),"#F6F9FE",12,18,Line));
+  panel.Children.Add(T("两种模式都会把屏幕截图和指令发送至 "+(provider==0?"DeepSeek":"OpenAI")+"。请关闭敏感窗口。发送、删除或付款时，请认真核对确认内容。",14,Grey));
+  Notice("保存后重新连接操作引擎");
  }
- async void Advance(){
-  if(busy)return;Remember();
-  if(page==0){if(!connected&&!await Link(provider==1?"models":""))return;Remember();if(!Profile.Valid(ids[provider])){Notice("请选择可用的模型。",true);return;}}
-  else if(page==1){
-   if(!Enough())return;mic="无需麦克风";
-   if(speech!=0){Wait(true);Notice("正在检测默认麦克风…");try{await Task.Run(()=>Mic.Capture(CancellationToken.None,n=>{},true));mic="麦克风可用";}catch{Notice("麦克风不可用。请检查录音权限或切换键盘输入。",true);return;}finally{if(!IsDisposed)Wait(false);}}
-  }else{
-   try{Draft().Save();DialogResult=DialogResult.OK;Close();}catch{Notice("配置保存失败，请检查本地用户目录权限。",true);}return;
+ Profile Draft(){return new Profile{AutoDock=Profile.Current.AutoDock,Manual=manual,StartKey=bindings[0],FinishKey=bindings[1],CancelKey=bindings[2],StopKey=bindings[3],DoubleStop=twice,TalkMode=mode,Deep=provider==0,Api=provider!=1,ApiKey=provider==1?"":keys[provider],Model=ids[provider],Speech=speech,SpeechKey=speech==0||speech==1&&provider==0?"":voiceKeys[speech],Execute=live};}
+ bool Enough(){
+  if(speech!=0&&(speech==1&&provider==0?keys[0]:voiceKeys[speech]).Length<8){Go(1);Notice("请填写语音服务密钥，或选键盘输入。",true);return false;}return true;
+ }
+ async void TryVoice(){
+  if(!Enough()||busy)return;var x=Draft();Wait(true);recording=new CancellationTokenSource();var ct=recording.Token;
+  try{
+   Notice("正在听，请说一句话。停顿自动结束，Esc 取消。");
+   var data=await Task.Run(()=>Mic.Capture(ct,n=>{},false));ct.ThrowIfCancellationRequested();
+   Notice("正在转写…");var r=await Task.Run(()=>SpeechService.Run(x,data,ct));if(!closed)Notice("识别结果 · "+r);
+  }catch(Exception ex){if(!closed)Notice(ct.IsCancellationRequested?"已取消试音":Profile.Error(ex),true);}
+  finally{recording.Dispose();recording=null;if(!closed)Wait(false);}
+ }
+ async void SaveAll(){
+  if(busy)return;
+  EndCapture();
+  var conflict=CheckBindings(true);
+  if(conflict!=null){Go(2);Notice(conflict,true);return;}
+  if(page==0&&provider==2)ids[2]=models.Text.Trim();
+  var old=Profile.Current;
+  bool same=System.IO.File.Exists(Profile.Data)&&provider==(old.Deep?0:old.Api?2:1)&&keys[provider]==(old.ApiKey??"")&&ids[provider]==old.Model;
+  if(!same&&!connected){
+   if(page!=0)Go(0);
+   if(!await Link(provider==1?"models":""))return;
+   if(closed)return;
+   Notice("已验证，请核对所选模型后再次保存。");return;
   }
-  if(!IsDisposed){page++;Draw();}
+  if(!Profile.Valid(ids[provider])){Go(0);Notice("请填写有效模型。",true);return;}
+  if(!Enough())return;
+  if(!System.IO.File.Exists(Profile.Data)&&page!=3){Go(3);Notice("请核对操作权限后保存。");return;}
+  Wait(true);
+  try{
+   if(speech!=0){Notice("检查麦克风…");await Task.Run(()=>Mic.Capture(CancellationToken.None,n=>{},true));}
+   if(closed)return;
+   Draft().Save();DialogResult=true;
+  }catch(Exception ex){if(!closed)Notice(Profile.Error(ex),true);}finally{if(!closed)Wait(false);}
  }
 }
