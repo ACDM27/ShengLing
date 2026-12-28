@@ -5,10 +5,7 @@ using System.Windows.Forms;
 using System.Text.RegularExpressions;
 
 partial class Voice {
- [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h,int id,uint modifiers,uint key);
- [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h,int id);
  FinishSignal recording;
- int keyId=100;
  string logPath;
  long offset,nextRead;
  void ReadErrors(){
@@ -42,23 +39,13 @@ partial class Voice {
   }catch(System.IO.IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}catch(InvalidOperationException){}catch(System.Collections.Generic.KeyNotFoundException){}catch(InvalidCastException){}catch(FormatException){}
  }
  string transcript="",issue="";
- string KeyName(){return Profile.Current.FinishKey==119?"F8":Profile.Current.FinishKey==13?"回车":"空格";}
+ string KeyName(){return Shortcut.Name(Profile.Current.FinishKey);}
  FinishSignal ArmKey(){
-  keyId=100+(keyId%30000)+1;
-  if(!RegisterHotKey(Handle,keyId,0x4000,(uint)Profile.Current.FinishKey))
-   throw new InvalidOperationException(KeyName()+" 注册失败，可能已被占用，请右键托盘更换收音键");
-  return recording=new FinishSignal{Manual=Profile.Current.Manual};
+  var p=Profile.Current;
+  return recording=new FinishSignal{Manual=p.Manual||p.TalkMode!=0};
  }
  void ReleaseKey(FinishSignal signal=null){
-  if(recording==null||(signal!=null&&recording!=signal))return;
-  UnregisterHotKey(Handle,keyId);recording=null;
- }
- protected override void WndProc(ref Message m){
-
-  if(m.Msg==0x312 && m.WParam.ToInt32()==keyId && recording!=null){
-   recording.Done=true;return;
-  }
-  base.WndProc(ref m);
+  if(signal==null||signal==recording)recording=null;
  }
  static string Wrap(string text,Font font,int width){
   return Regex.Replace(text,@"[!-~]{20,}",match=>{
@@ -87,7 +74,7 @@ partial class Voice {
   msg=Regex.Replace(msg,@"(?i)(Bearer\s+|sk-)[\w.\-]+","***");
   if(msg!=issue && issue!="" && (stage=="执行"||stage=="模型请求") && !issue.Contains(msg))msg=issue+Environment.NewLine+msg;
   issue=msg.Length>4096?msg.Substring(0,2000)+" … "+msg.Substring(msg.Length-2000):msg;
-  Panel(stage+"异常   ·   Esc 隐藏   /   右键托盘查看详情","【原因】"+issue,18000);
+  Panel(stage+"异常   ·   "+Shortcut.Cancel+" 隐藏   /   右键托盘查看详情","【原因】"+issue,18000);
  }
  void AddSpeechMenu(ContextMenuStrip menu){
   var keys=new ToolStripMenuItem("说完提交键");
@@ -98,20 +85,20 @@ partial class Voice {
    keys.DropDownOpening+=(o,e)=>option.Checked=Profile.Current.FinishKey==k;
    keys.DropDownItems.Add(option);
   }
+  keys.DropDownItems.Add("自定义快捷键…",null,(o,e)=>Settings(2));
   menu.Items.Add(keys);
   var manual=new ToolStripMenuItem("仅手动收音（停顿不提交）");
-  menu.Opening+=(o,e)=>{manual.Checked=Profile.Current.Manual;manual.Enabled=keys.Enabled=token==null&&!configuring;};
+  menu.Opening+=(o,e)=>{manual.Checked=Profile.Current.Manual||Profile.Current.TalkMode!=0;keys.Enabled=token==null&&!configuring;manual.Enabled=keys.Enabled&&Profile.Current.TalkMode==0;};
   manual.Click+=(o,e)=>Change(Profile.Current.FinishKey,!Profile.Current.Manual);
   menu.Items.Add(manual);
-  menu.Items.Add("查看最近指令与异常详情",null,(o,e)=>{
-   var f=new Form{Text="声令桌面 · 最近一次指令",StartPosition=FormStartPosition.CenterScreen,Size=new Size(740,470),TopMost=true};
-   var box=new TextBox{ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,Font=new Font("Microsoft YaHei UI",12),Text="【识别原文 / 输入】\r\n"+(transcript==""?"暂无":transcript)+"\r\n\r\n【异常信息】\r\n"+(issue==""?"暂无":issue)};
-   f.Controls.Add(box);SetWindowDisplayAffinity(f.Handle,17);f.Show();box.Select(0,0);
-  });
+  menu.Items.Add("查看最近指令与异常详情",null,(o,e)=>History());
  }
  void Change(int key,bool manual){
   if(token!=null||configuring)return;
   var p=Profile.Current;int old=p.FinishKey;bool mode=p.Manual;
+  var list=Shortcut.Bindings(p);list[1]=key;
+  var err=Shortcut.Validate(list,p.DoubleStop)??Shortcut.Probe(key);
+  if(err!=null){Problem("设置",err);return;}
   try{p.FinishKey=key;p.Manual=manual;p.Save();Panel("收音设置已保存",KeyName()+" 提交 · "+(manual?"仅手动收音":"停顿也会自动提交"),3500);}
   catch{p.FinishKey=old;p.Manual=mode;Problem("设置","无法保存，请检查本地配置目录写入权限");}
  }
